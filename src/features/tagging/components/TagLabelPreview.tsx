@@ -1,9 +1,15 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { Printer, Tag as TagIcon } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { Barcode } from "@/features/tagging/components/Barcode";
 import type { Tag } from "@/features/tagging/hooks/useCreateTag";
+import { LabelPrinterError } from "@/features/tagging/lib/labelPrinter";
+import { readPrinterSettings } from "@/features/tagging/lib/printerSettings";
+import { printRawLabel } from "@/features/tagging/lib/qzClient";
+import { buildTagLabelTspl, TagLabelError } from "@/features/tagging/lib/tspl";
 
 // Real 100mm x 15mm jewellery tag roll spec: printable area runs 55-70mm,
 // the rest is the non-printable tail (adhesive/fold portion), 30-45mm.
@@ -25,8 +31,8 @@ function formatStoneAmount(value: number): string {
   return `₹${Math.round(value)}`;
 }
 
-// First printable face (after folding): product name (description) +
-// barcode + code.
+// First printable face (after folding): product name (description), then
+// the logo beside the barcode + code.
 function BarcodeZone({ tag }: { tag: Tag }) {
   return (
     <div
@@ -36,14 +42,33 @@ function BarcodeZone({ tag }: { tag: Tag }) {
       // rounded box (globals.css forces border-color black for .tag-print
       // descendants at print time, so without this the border still shows
       // up on the physical label even though it was never meant to print).
-      className="flex shrink-0 flex-col items-center justify-center gap-[0.8mm] rounded-[1mm] border border-[#1f1a12] print:border-0 bg-[#fbf8f1] p-[1.5mm] break-inside-avoid"
+      className="relative flex shrink-0 flex-col items-center justify-center gap-[0.8mm] rounded-[1mm] border border-[#1f1a12] print:border-0 bg-[#fbf8f1] p-[1.5mm] break-inside-avoid"
       style={{ width: `${BARCODE_ZONE_WIDTH_MM}mm`, height: "15mm" }}
     >
-      <p className="w-full truncate text-center font-mono text-[6pt] leading-none font-semibold text-[#1f1a12]">
+      {/* Over the barcode like the printed label; a long name (more than ~13
+          characters) uses the full width there too. */}
+      <p
+        className={`w-full truncate text-center font-mono text-[6pt] leading-none font-semibold text-[#1f1a12] ${
+          tag.product_name.trim().length <= 13 ? "pl-[5.25mm]" : ""
+        }`}
+      >
         {tag.product_name}
       </p>
-      <Barcode value={tag.code} className="h-[6mm] w-full" />
-      <p className="text-center font-mono text-[5pt] leading-none text-[#6b6457]">{tag.code}</p>
+      {/* Logo left of the barcode, same 3.5 x 5.5mm as the printed bitmap and,
+          like it, centred on the label's height 2.75mm in from the edge
+          (tspl.ts / tagLogo.ts). */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- a fixed-size mm print mark, not a responsive image */}
+      <img
+        src="/logo.png"
+        alt=""
+        className="absolute top-1/2 left-[2.75mm] h-[5.5mm] w-[3.5mm] -translate-y-1/2 object-contain"
+      />
+      <div className="flex w-full pl-[5.25mm]">
+        <div className="flex min-w-0 flex-1 flex-col items-center gap-[0.8mm]">
+          <Barcode value={tag.code} className="h-[6mm] w-full" />
+          <p className="text-center font-mono text-[5pt] leading-none text-[#6b6457]">{tag.code}</p>
+        </div>
+      </div>
     </div>
   );
 }
@@ -135,6 +160,58 @@ function ZoomedFaces({ tag }: { tag: Tag }) {
   );
 }
 
+// Prints straight to the label printer through QZ Tray. Browser printing is
+// only offered after that fails, never opened automatically, so a failure can't
+// waste a label on a print nobody asked for. "Sent" rather than "printed" in the
+// success message: QZ Tray confirms the job was handed over, not that a label
+// came out (a printer that's switched off can still accept a queued job).
+function PrintActions({ tag }: { tag: Tag }) {
+  const [printing, setPrinting] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
+  // The button's disabled state only applies after a re-render, so a very fast
+  // second click could still get through and waste a second label.
+  const printInFlight = useRef(false);
+
+  async function handlePrint() {
+    if (printInFlight.current) return;
+    printInFlight.current = true;
+    setPrinting(true);
+    setPrintError(null);
+    try {
+      // Read at print time, so a change saved on this PC applies to the next label.
+      const settings = readPrinterSettings(window.localStorage);
+      await printRawLabel(buildTagLabelTspl(tag, settings), settings.printerName);
+      toast.success(`Label for ${tag.code} sent to the printer`);
+    } catch (error) {
+      setPrintError(
+        error instanceof LabelPrinterError || error instanceof TagLabelError
+          ? error.message
+          : "The label couldn't be sent to the printer.",
+      );
+    } finally {
+      printInFlight.current = false;
+      setPrinting(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-3 print:hidden">
+      <Button type="button" onClick={handlePrint} disabled={printing}>
+        <Printer className="h-4 w-4" />
+        {printing ? "Printing..." : "Print Label"}
+      </Button>
+      {printError && (
+        <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
+          <p className="text-sm text-destructive">{printError}</p>
+          <Button type="button" variant="outline" onClick={() => window.print()}>
+            Print with browser instead
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function TagLabelPreview({ tag }: { tag: Tag | null }) {
   if (!tag) {
     return (
@@ -216,10 +293,8 @@ export function TagLabelPreview({ tag }: { tag: Tag | null }) {
         />
       </div>
 
-      <Button type="button" onClick={() => window.print()} className="print:hidden">
-        <Printer className="h-4 w-4" />
-        Print Label
-      </Button>
+      {/* key - a different tag starts clean, not showing the last tag's error. */}
+      <PrintActions key={tag.id} tag={tag} />
     </div>
   );
 }
