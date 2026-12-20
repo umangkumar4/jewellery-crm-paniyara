@@ -60,6 +60,7 @@ function PrinterSettingsForm({ onClose }: { onClose: () => void }) {
           <Select id="labelSensor" {...register("labelSensor")}>
             <option value="black_mark">Black mark</option>
             <option value="gap">Gap</option>
+            <option value="none">No sensor (fixed feed)</option>
           </Select>
         </div>
         <div>

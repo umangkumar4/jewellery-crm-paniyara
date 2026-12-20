@@ -21,11 +21,11 @@ declare module "qz-tray" {
       find(query: string): Promise<string>;
     };
     configs: {
-      create(printer: string): unknown;
+      create(printer: string, options?: { forceRaw?: boolean }): unknown;
     };
     print(
       config: unknown,
-      data: { type: "raw"; format: "command"; flavor: "plain"; data: string }[],
+      data: { type: "raw"; format: "command"; flavor: "base64"; data: string }[],
     ): Promise<void>;
   };
   export default qz;

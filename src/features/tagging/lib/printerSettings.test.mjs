@@ -27,7 +27,7 @@ test("the defaults are themselves valid", () => {
 
 test("saved settings come back unchanged", () => {
   const storage = memoryStorage();
-  const settings = { ...DEFAULT_PRINTER_SETTINGS, printerName: "Shop", flipped: true, shiftXMm: -1.5, darkness: 12, labelSensor: "gap" };
+  const settings = { ...DEFAULT_PRINTER_SETTINGS, printerName: "Shop", flipped: true, shiftXMm: -1.5, darkness: 12, labelSensor: "none" };
   writePrinterSettings(storage, settings);
   assert.deepEqual(readPrinterSettings(storage), settings);
 });

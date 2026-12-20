@@ -2,9 +2,24 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { DEFAULT_PRINTER_SETTINGS } from "./printerSettings.ts";
+import { TAG_LOGO_HEIGHT_DOTS, TAG_LOGO_ROWS, TAG_LOGO_WIDTH_DOTS } from "./tagLogo.ts";
 import { buildTagLabelTspl, TagLabelError } from "./tspl.ts";
 
-const build = (tag, settings = DEFAULT_PRINTER_SETTINGS) => buildTagLabelTspl(tag, settings);
+// The BITMAP command carries binary data that can contain CR/LF bytes, so it's
+// cut out (as "[logo]") before the rest is read line by line.
+function splitLogo(tspl) {
+  const match = tspl.match(/\r\nBITMAP (\d+),(\d+),(\d+),(\d+),0,/);
+  assert.ok(match, "no logo bitmap");
+  const dataStart = match.index + match[0].length;
+  const length = +match[3] * +match[4];
+  return {
+    text: `${tspl.slice(0, dataStart)}[logo]${tspl.slice(dataStart + length)}`,
+    logo: { x: +match[1], y: +match[2], widthBytes: +match[3], height: +match[4], data: tspl.slice(dataStart, dataStart + length) },
+  };
+}
+
+const buildWithLogo = (tag, settings = DEFAULT_PRINTER_SETTINGS) => splitLogo(buildTagLabelTspl(tag, settings));
+const build = (tag, settings) => buildWithLogo(tag, settings).text;
 
 const require = createRequire(import.meta.url);
 const { CODE128 } = require("jsbarcode/bin/barcodes/CODE128/index.js");
@@ -68,9 +83,10 @@ test("builds the expected commands for a simple tag", () => {
       "DIRECTION 1",
       "SHIFT 0,0",
       "CLS",
-      'TEXT 66,12,"2",0,1,1,"Gold Ring"',
-      'BARCODE 41,36,"128",48,0,0,2,2,"00000013"',
-      'TEXT 88,90,"1",0,1,1,"00000013"',
+      'TEXT 91,12,"2",0,1,1,"Gold Ring"',
+      "BITMAP 18,38,4,44,0,[logo]",
+      'BARCODE 66,36,"128",48,0,0,2,2,"00000013"',
+      'TEXT 113,90,"1",0,1,1,"00000013"',
       'TEXT 252,23,"2",0,1,1,"Gross Wt    13.000"',
       'TEXT 252,50,"2",0,1,1,"Stone Wt     2.000"',
       'TEXT 252,77,"2",0,1,1,"Net Wt      11.000"',
@@ -78,6 +94,25 @@ test("builds the expected commands for a simple tag", () => {
       "",
     ].join("\r\n"),
   );
+});
+
+test("prints the logo's bytes as generated, one byte per character", () => {
+  const { logo } = buildWithLogo(baseTag);
+  assert.equal(logo.widthBytes * 8, TAG_LOGO_WIDTH_DOTS);
+  assert.equal(logo.height, TAG_LOGO_HEIGHT_DOTS);
+  assert.equal(Buffer.from(logo.data, "latin1").toString("hex"), TAG_LOGO_ROWS.join(""));
+});
+
+test("the logo stays on the front face, clear of the barcode's quiet zones", () => {
+  const { logo, text } = buildWithLogo(baseTag);
+  const [, barcodeX] = text.match(/BARCODE (\d+),/).map(Number);
+  const logoEnd = logo.x + logo.widthBytes * 8;
+  assert.ok(logo.x >= FRONT[0], "logo crosses the edge margin");
+  assert.ok(logo.y >= 0 && logo.y + logo.height <= 120, "logo overflows the label height");
+  assert.ok(logo.y >= 12 + 20, "logo runs into the name row");
+  // Code 128 wants about 10 modules (20 dots) clear; 16+ still scans reliably.
+  assert.ok(barcodeX - logoEnd >= 16, "barcode too close to the logo");
+  assert.ok(240 - (barcodeX + 158) >= 16, "barcode too close to the fold");
 });
 
 test("hides the stone amount row when it is 0", () => {
@@ -122,6 +157,20 @@ test("shortens long names and marks them", () => {
   assertInBounds(tspl);
 });
 
+test("a short name is centred over the barcode, a long one kept inside the face", () => {
+  const nameAndBarcode = (product_name) => {
+    const text = build({ ...baseTag, product_name });
+    const name = parse(text).texts[0];
+    const barcodeX = +text.match(/BARCODE (\d+),/)[1];
+    return { start: name.x, end: name.x + name.content.length * 12, barcodeCenter: barcodeX + 79 };
+  };
+  const short = nameAndBarcode("Gold Ring");
+  assert.ok(Math.abs((short.start + short.end) / 2 - short.barcodeCenter) <= 1, "short name not over the barcode");
+  const longest = nameAndBarcode("B".repeat(18));
+  assert.equal(longest.start, 12);
+  assert.equal(longest.end, 228);
+});
+
 test("an 18-character name prints in full", () => {
   const name = "B".repeat(18);
   assert.equal(parse(build({ ...baseTag, product_name: name })).texts[0].content, name);
@@ -149,7 +198,7 @@ test("command-like names stay plain text", () => {
     const { lines, texts } = parse(build({ ...baseTag, product_name }));
     assert.equal(lines.filter((line) => line.startsWith("PRINT")).length, 1, product_name);
     assert.equal(lines.filter((line) => line.startsWith("FORMFEED")).length, 0, product_name);
-    assert.equal(lines.length, 14, product_name);
+    assert.equal(lines.length, 15, product_name);
     assert.doesNotMatch(texts[0].content, /\\\[[RL]\]/, product_name);
   }
 });
@@ -208,9 +257,16 @@ test("printer settings set the setup commands", () => {
   ]);
 });
 
+test("no-sensor mode turns the sensor off and feeds the tag plus its gap", () => {
+  const setup = build(baseTag, { ...DEFAULT_PRINTER_SETTINGS, labelSensor: "none", sensorSizeMm: 3 })
+    .split("\r\n")
+    .slice(0, 2);
+  assert.deepEqual(setup, ["SIZE 100 mm,18 mm", "GAP 0 mm,0 mm"]);
+});
+
 test("settings don't move anything in the layout itself", () => {
   const body = (settings) => build(baseTag, settings).split("CLS")[1];
-  const changed = { ...DEFAULT_PRINTER_SETTINGS, flipped: true, shiftXMm: 3, shiftYMm: -3, darkness: 15, labelSensor: "gap" };
+  const changed = { ...DEFAULT_PRINTER_SETTINGS, flipped: true, shiftXMm: 3, shiftYMm: -3, darkness: 15, labelSensor: "none" };
   assert.equal(body(changed), body(DEFAULT_PRINTER_SETTINGS));
 });
 

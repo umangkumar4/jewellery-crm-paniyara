@@ -31,8 +31,8 @@ function formatStoneAmount(value: number): string {
   return `₹${Math.round(value)}`;
 }
 
-// First printable face (after folding): product name (description) +
-// barcode + code.
+// First printable face (after folding): product name (description), then
+// the logo beside the barcode + code.
 function BarcodeZone({ tag }: { tag: Tag }) {
   return (
     <div
@@ -42,14 +42,33 @@ function BarcodeZone({ tag }: { tag: Tag }) {
       // rounded box (globals.css forces border-color black for .tag-print
       // descendants at print time, so without this the border still shows
       // up on the physical label even though it was never meant to print).
-      className="flex shrink-0 flex-col items-center justify-center gap-[0.8mm] rounded-[1mm] border border-[#1f1a12] print:border-0 bg-[#fbf8f1] p-[1.5mm] break-inside-avoid"
+      className="relative flex shrink-0 flex-col items-center justify-center gap-[0.8mm] rounded-[1mm] border border-[#1f1a12] print:border-0 bg-[#fbf8f1] p-[1.5mm] break-inside-avoid"
       style={{ width: `${BARCODE_ZONE_WIDTH_MM}mm`, height: "15mm" }}
     >
-      <p className="w-full truncate text-center font-mono text-[6pt] leading-none font-semibold text-[#1f1a12]">
+      {/* Over the barcode like the printed label; a long name (more than ~13
+          characters) uses the full width there too. */}
+      <p
+        className={`w-full truncate text-center font-mono text-[6pt] leading-none font-semibold text-[#1f1a12] ${
+          tag.product_name.trim().length <= 13 ? "pl-[5.25mm]" : ""
+        }`}
+      >
         {tag.product_name}
       </p>
-      <Barcode value={tag.code} className="h-[6mm] w-full" />
-      <p className="text-center font-mono text-[5pt] leading-none text-[#6b6457]">{tag.code}</p>
+      {/* Logo left of the barcode, same 3.5 x 5.5mm as the printed bitmap and,
+          like it, centred on the label's height 2.75mm in from the edge
+          (tspl.ts / tagLogo.ts). */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- a fixed-size mm print mark, not a responsive image */}
+      <img
+        src="/logo.png"
+        alt=""
+        className="absolute top-1/2 left-[2.75mm] h-[5.5mm] w-[3.5mm] -translate-y-1/2 object-contain"
+      />
+      <div className="flex w-full pl-[5.25mm]">
+        <div className="flex min-w-0 flex-1 flex-col items-center gap-[0.8mm]">
+          <Barcode value={tag.code} className="h-[6mm] w-full" />
+          <p className="text-center font-mono text-[5pt] leading-none text-[#6b6457]">{tag.code}</p>
+        </div>
+      </div>
     </div>
   );
 }

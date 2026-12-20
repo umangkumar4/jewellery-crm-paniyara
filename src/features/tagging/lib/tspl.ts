@@ -1,10 +1,12 @@
 import type { Tag } from "@/features/tagging/hooks/useCreateTag";
 import type { PrinterSettings } from "@/features/tagging/lib/printerSettings";
+import { TAG_LOGO_HEIGHT_DOTS, TAG_LOGO_ROWS, TAG_LOGO_WIDTH_DOTS } from "./tagLogo.ts";
 
 // Builds the TSPL commands for one 100mm x 15mm tag on a 203 dpi printer
 // (8 dots per mm). Layout mirrors TagLabelPreview.tsx: two 30mm faces that fold
 // together at their shared edge, then a 40mm tail with nothing printed on it.
-// This only produces text - sending it to the printer is a separate concern.
+// The logo's BITMAP data is binary, so the result is a byte string (every
+// character 0-255) - sending it to the printer is a separate concern.
 const LABEL_HEIGHT_DOTS = 120;
 const FACE_WIDTH_DOTS = 240;
 // Kept empty at both sides of each face, so nothing gets creased at the fold.
@@ -23,6 +25,18 @@ const BARCODE_MODULE_DOTS = 2;
 const BARCODE_Y = 36;
 const CODE_TEXT_Y = 90;
 const NAME_Y = 12;
+
+// The logo sits left of the barcode, vertically centred on the whole label,
+// with a little extra room from the edge. The barcode is centred in the space
+// left after the logo, which keeps 16 dots (2mm) clear on each side of it for
+// the scanner - the least that still scans reliably, so the logo can't move
+// further right without shrinking it.
+const LOGO_EDGE_GAP_DOTS = 6;
+const LOGO_X = MARGIN_DOTS + LOGO_EDGE_GAP_DOTS;
+const LOGO_Y = Math.floor((LABEL_HEIGHT_DOTS - TAG_LOGO_HEIGHT_DOTS) / 2);
+const BESIDE_LOGO_X = LOGO_X + TAG_LOGO_WIDTH_DOTS;
+const BARCODE_X = BESIDE_LOGO_X + Math.floor((FACE_WIDTH_DOTS - BESIDE_LOGO_X - BARCODE_WIDTH_DOTS) / 2);
+const BARCODE_CENTER_X = BARCODE_X + BARCODE_WIDTH_DOTS / 2;
 
 const DETAIL_ROW_HEIGHT_DOTS = LARGE_FONT.height;
 const DETAIL_ROW_GAP_DOTS = 7;
@@ -51,10 +65,6 @@ function textCommand(x: number, y: number, font: typeof LARGE_FONT, content: str
   return `TEXT ${x},${y},"${font.name}",0,1,1,"${toTsplString(content)}"`;
 }
 
-function centeredX(contentWidth: number): number {
-  return Math.floor((FACE_WIDTH_DOTS - contentWidth) / 2);
-}
-
 function fitName(name: string): string {
   const maxChars = Math.floor(USABLE_WIDTH_DOTS / LARGE_FONT.width);
   const printable = name.replace(/[^\x20-\x7E]/g, "").trim();
@@ -62,13 +72,31 @@ function fitName(name: string): string {
   return `${printable.slice(0, maxChars - TRUNCATION_MARK.length).trimEnd()}${TRUNCATION_MARK}`;
 }
 
+// BITMAP x,y,width in bytes,height,mode,data - mode 0 overwrites. The data is
+// raw bytes, one character per byte.
+function logoCommand(): string {
+  const data = TAG_LOGO_ROWS.join("")
+    .match(/../g)!
+    .map((hex) => String.fromCharCode(parseInt(hex, 16)))
+    .join("");
+  return `BITMAP ${LOGO_X},${LOGO_Y},${TAG_LOGO_WIDTH_DOTS / 8},${TAG_LOGO_HEIGHT_DOTS},0,${data}`;
+}
+
+// Centred over the barcode, so name, barcode and code line up. A name too wide
+// for that is moved left just enough to stay inside the face's margins.
+function nameX(nameWidth: number): number {
+  const overBarcode = Math.floor(BARCODE_CENTER_X - nameWidth / 2);
+  return Math.max(MARGIN_DOTS, Math.min(overBarcode, FACE_WIDTH_DOTS - MARGIN_DOTS - nameWidth));
+}
+
 function frontFace(tag: Tag): string[] {
   const name = fitName(tag.product_name);
   const codeWidth = tag.code.length * SMALL_FONT.width;
   return [
-    textCommand(centeredX(name.length * LARGE_FONT.width), NAME_Y, LARGE_FONT, name),
-    `BARCODE ${centeredX(BARCODE_WIDTH_DOTS)},${BARCODE_Y},"128",${BARCODE_HEIGHT_DOTS},0,0,${BARCODE_MODULE_DOTS},${BARCODE_MODULE_DOTS},"${tag.code}"`,
-    textCommand(centeredX(codeWidth), CODE_TEXT_Y, SMALL_FONT, tag.code),
+    textCommand(nameX(name.length * LARGE_FONT.width), NAME_Y, LARGE_FONT, name),
+    logoCommand(),
+    `BARCODE ${BARCODE_X},${BARCODE_Y},"128",${BARCODE_HEIGHT_DOTS},0,0,${BARCODE_MODULE_DOTS},${BARCODE_MODULE_DOTS},"${tag.code}"`,
+    textCommand(Math.floor(BARCODE_CENTER_X - codeWidth / 2), CODE_TEXT_Y, SMALL_FONT, tag.code),
   ];
 }
 
@@ -115,15 +143,25 @@ function backFace(tag: Tag): string[] {
   );
 }
 
-function setupCommands(settings: PrinterSettings): string[] {
+const LABEL_HEIGHT_MM = 15;
+
+function mediaCommands(settings: PrinterSettings): string[] {
+  if (settings.labelSensor === "none") {
+    // GAP 0 turns the sensor off, so each label feeds exactly SIZE: the tag plus
+    // the gap after it. Nothing corrects small drift, so it suits short runs.
+    return [`SIZE 100 mm,${LABEL_HEIGHT_MM + settings.sensorSizeMm} mm`, "GAP 0 mm,0 mm"];
+  }
   const sensor = settings.labelSensor === "gap" ? "GAP" : "BLINE";
+  return [`SIZE 100 mm,${LABEL_HEIGHT_MM} mm`, `${sensor} ${settings.sensorSizeMm} mm,0 mm`];
+}
+
+function setupCommands(settings: PrinterSettings): string[] {
   const shiftX = Math.round(settings.shiftXMm * DOTS_PER_MM);
   const shiftY = Math.round(settings.shiftYMm * DOTS_PER_MM);
   // All sent on every label, including the zeros, because the printer remembers
   // these between jobs and an old value would otherwise stick.
   return [
-    "SIZE 100 mm,15 mm",
-    `${sensor} ${settings.sensorSizeMm} mm,0 mm`,
+    ...mediaCommands(settings),
     `SPEED ${settings.speed}`,
     `DENSITY ${settings.darkness}`,
     `DIRECTION ${settings.flipped ? 0 : 1}`,

@@ -58,6 +58,14 @@ function withTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
   });
 }
 
+// macOS can no longer make a raw print queue, so through the normal driver path
+// the TSPL commands get printed as text. forceRaw sends them the way `lp -o raw`
+// does instead. QZ Tray doesn't support it on Windows, where the TSC driver
+// passes raw data through as it is, so it's left off there.
+function shouldForceRaw(): boolean {
+  return !(typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent));
+}
+
 export function createLabelPrinter(loadQz: () => Promise<Qz>, connectTimeoutMs = CONNECT_TIMEOUT_MS) {
   // Shared so two quick clicks don't start two connection attempts - QZ Tray
   // rejects a second connect while the first is still in progress. Kept until
@@ -95,8 +103,10 @@ export function createLabelPrinter(loadQz: () => Promise<Qz>, connectTimeoutMs =
     await ensureConnected(qz);
     const printer = await findPrinter(qz, printerName);
     try {
-      await qz.print(qz.configs.create(printer), [
-        { type: "raw", format: "command", flavor: "plain", data: commands },
+      await qz.print(qz.configs.create(printer, { forceRaw: shouldForceRaw() }), [
+        // base64, because the commands carry binary bitmap bytes that a plain
+        // string would get re-encoded as UTF-8 on the way to the printer.
+        { type: "raw", format: "command", flavor: "base64", data: btoa(commands) },
       ]);
     } catch (error) {
       throw toPrinterError(

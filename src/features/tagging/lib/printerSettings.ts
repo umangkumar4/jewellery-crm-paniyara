@@ -16,7 +16,9 @@ export const printerSettingsSchema = z.object({
   shiftYMm: z.number(number).min(-3, "Use -3 to 3 mm").max(3, "Use -3 to 3 mm"),
   darkness: z.number(number).int("Use a whole number").min(0, "Use 0 to 15").max(15, "Use 0 to 15"),
   speed: z.union(PRINT_SPEEDS.map((speed) => z.literal(speed))),
-  labelSensor: z.enum(["black_mark", "gap"]),
+  // "none" feeds a fixed tag + gap length without reading the roll, for when the
+  // printer's sensor can't find the gaps (e.g. it sits under a rat-tail's tail).
+  labelSensor: z.enum(["black_mark", "gap", "none"]),
   sensorSizeMm: z.number(number).min(0, "Use 0 to 25 mm").max(25, "Use 0 to 25 mm"),
 });
 

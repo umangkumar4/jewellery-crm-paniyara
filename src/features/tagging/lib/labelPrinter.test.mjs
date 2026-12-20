@@ -22,7 +22,7 @@ function fakeQz(overrides = {}) {
         return name;
       },
     },
-    configs: { create: (printer) => ({ printer }) },
+    configs: { create: (printer, options) => ({ printer, ...options }) },
     async print(config, data) {
       calls.print.push({ config, data });
     },
@@ -41,10 +41,24 @@ test("connects, finds the printer and sends the commands untouched", async () =>
   assert.deepEqual(calls.find, ["TSC TTP-244 Pro"]);
   assert.deepEqual(calls.print, [
     {
-      config: { printer: "TSC TTP-244 Pro" },
-      data: [{ type: "raw", format: "command", flavor: "plain", data: "SIZE 100 mm,15 mm\r\nPRINT 1,1\r\n" }],
+      config: { printer: "TSC TTP-244 Pro", forceRaw: true },
+      data: [
+        {
+          type: "raw",
+          format: "command",
+          flavor: "base64",
+          data: Buffer.from("SIZE 100 mm,15 mm\r\nPRINT 1,1\r\n").toString("base64"),
+        },
+      ],
     },
   ]);
+});
+
+test("binary bitmap bytes reach the printer unchanged", async () => {
+  const { calls, printRaw } = fakeQz();
+  const bytes = "BITMAP 0,0,1,4,0,\x00\xff\r\n\r\nPRINT 1,1\r\n";
+  await printRaw(bytes);
+  assert.equal(Buffer.from(calls.print[0].data[0].data, "base64").toString("latin1"), bytes);
 });
 
 test("uses a different printer name when given one", async () => {
@@ -184,7 +198,7 @@ test("gives up waiting on a slow connection, and never prints that label late", 
   assert.equal(calls.print.length, 0);
 
   await printRaw("third", "TSC TTP-244 Pro");
-  assert.deepEqual(calls.print.map((call) => call.data[0].data), ["third"]);
+  assert.deepEqual(calls.print.map((call) => atob(call.data[0].data)), ["third"]);
   assert.equal(calls.connect, 1);
 });
 
@@ -197,4 +211,20 @@ test("the real library reports a failure when QZ Tray isn't running", async () =
     /Unable to establish connection/,
   );
   assert.equal(qz.websocket.isActive(), false);
+});
+
+test("sends raw directly except on Windows, where QZ Tray doesn't support it", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  });
+  const forceRawOn = async (userAgent) => {
+    Object.defineProperty(globalThis, "navigator", { value: { userAgent }, configurable: true });
+    const { calls, printRaw } = fakeQz();
+    await printRaw("PRINT 1,1\r\n");
+    return calls.print[0].config.forceRaw;
+  };
+  assert.equal(await forceRawOn("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"), true);
+  assert.equal(await forceRawOn("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), false);
 });
